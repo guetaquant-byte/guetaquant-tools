@@ -302,7 +302,7 @@ jobs:
           retention-days: 14
 
   mt5-position-sizer-runtime:
-    name: MT5 Position Sizer Runtime Test (blocking ALL_PASS gate)
+    name: "MT5 Position Sizer Runtime Test (demo-secrets gated — SKIP != PASS)"
     runs-on: windows-latest
     timeout-minutes: 20
     needs: compile-mql5
@@ -326,7 +326,9 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           if ([string]::IsNullOrWhiteSpace($env:MT5_DEMO_LOGIN) -or [string]::IsNullOrWhiteSpace($env:MT5_DEMO_PASSWORD) -or [string]::IsNullOrWhiteSpace($env:MT5_DEMO_SERVER)) {
-            Write-Host '::warning::MT5 runtime test SKIPPED (not passed): MetaTrader 5 x64 build 6416 exits with -1000012353 (tester not started because the account is not specified) without MT5_DEMO_LOGIN/PASSWORD/SERVER secrets.'
+            $msg = 'MT5 runtime test SKIPPED (NOT TESTED / NOT PASS): MetaTrader 5 x64 build 6416 exits with -1000012353 (tester not started because the account is not specified) without MT5_DEMO_LOGIN/PASSWORD/SERVER secrets.'
+            Write-Host "::warning::$msg"
+            "### MT5 Position Sizer Runtime Test`n- **Status:** SKIPPED (NOT TESTED — do NOT treat green job as runtime PASS)`n- **Reason:** Demo secrets (\`MT5_DEMO_LOGIN\`, \`MT5_DEMO_PASSWORD\`, \`MT5_DEMO_SERVER\`) are not configured.`n- **Release rule:** Final package replacement requires real demo runtime proof." | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
             exit 0
           }
           $me = Get-ChildItem 'C:\Program Files','C:\Program Files (x86)' -Recurse -Filter 'metaeditor64.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -414,6 +416,7 @@ jobs:
             Write-Error 'MT5 RUNTIME TEST FAIL: did not receive clean ALL_PASS'
             exit 1
           }
+          "### MT5 Position Sizer Runtime Test`n- **Status:** ALL_PASS (real MetaTrader 5 terminal64.exe executed \`GQ_Position_Sizer_Test.ex5\`)" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
           Write-Host 'MT5 RUNTIME TEST: ALL_PASS VERIFIED'
 
       - name: Upload MT5 runtime test result

@@ -123,3 +123,6 @@ def test_ctrader_uses_volume_units_to_quantity_and_no_double_step_multiplication
     cs = CTRADER_PATH.read_text(encoding="utf-8")
     assert "VolumeInUnitsToQuantity(" in cs
     assert "lots * Symbol.VolumeInUnitsStep" not in cs
+    assert "if (Bars.Count == _lastBarIndex) return;" not in cs
+    assert "ClearPanel(" in cs
+    assert "_tr.Result.Last(i + 1)" in cs

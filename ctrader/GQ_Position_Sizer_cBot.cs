@@ -32,7 +32,8 @@ namespace cAlgo.Robots
         public bool ShowPanel { get; set; }
 
         private TrueRange _tr;
-        private int _lastBarIndex = -1;
+        private int _lastAtrBarIndex = -1;
+        private double _cachedAtr = 0.0;
         private TextBlock _panelText;
 
         protected override void OnStart()
@@ -49,9 +50,9 @@ namespace cAlgo.Robots
                 ClearPanel($"Insufficient bars ({Bars.Count} < {AtrPeriod + 2})");
                 return;
             }
-            if (Bars.Count == _lastBarIndex) return;
-            _lastBarIndex = Bars.Count;
 
+            // Do NOT return early on same bar: account balance, tick specs, or input validity
+            // may change intrabar. Only ATR (computed from closed bars) is cached per bar.
             double stopDistance = GetStopDistance();
             if (!IsPositiveFinite(stopDistance))
             {
@@ -122,13 +123,17 @@ namespace cAlgo.Robots
             if (_tr == null || _tr.Result == null || AtrPeriod <= 0) return 0;
             // Read the LAST completed AtrPeriod bars from the end of the series (never index from 0).
             if (_tr.Result.Count < AtrPeriod + 2) return 0;
+            if (_lastAtrBarIndex == Bars.Count && IsPositiveFinite(_cachedAtr))
+                return _cachedAtr;
             double[] recent = new double[AtrPeriod];
             for (int i = 0; i < AtrPeriod; i++)
             {
                 // Last(1) = last closed bar, ..., Last(AtrPeriod) = oldest bar in the window
                 recent[i] = _tr.Result.Last(i + 1);
             }
-            return GQPositionSizerCore.CalculateSmaFromRecent(recent, AtrPeriod);
+            _cachedAtr = GQPositionSizerCore.CalculateSmaFromRecent(recent, AtrPeriod);
+            _lastAtrBarIndex = Bars.Count;
+            return _cachedAtr;
         }
 
         private void ClearPanel(string reason)
