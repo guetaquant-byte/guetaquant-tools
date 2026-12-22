@@ -24,11 +24,13 @@ on:
     paths:
       - "mql/**"
       - "ctrader/**"
+      - "fixtures/**"
       - ".github/workflows/compile-mql.yml"
   pull_request:
     paths:
       - "mql/**"
       - "ctrader/**"
+      - "fixtures/**"
       - ".github/workflows/compile-mql.yml"
   workflow_dispatch:
 
@@ -92,6 +94,27 @@ jobs:
             }
           }
           if ($failed) { exit 1 }
+
+      - name: Compilar test determinista GQ_Position_Sizer_Test.mq5
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $me = $env:METAEDITOR64
+          $src = Join-Path (Get-Location) 'mql\tests\GQ_Position_Sizer_Test.mq5'
+          $ex  = [System.IO.Path]::ChangeExtension($src, 'ex5')
+          $log = "$src.log"
+          if (Test-Path $ex)  { Remove-Item $ex  -Force }
+          if (Test-Path $log) { Remove-Item $log -Force }
+          Start-Process -FilePath $me -ArgumentList "/compile:`"$src`"", "/log:`"$log`"" -Wait
+          if (Test-Path $log) {
+            Get-Content -Path $log -Encoding Unicode | ForEach-Object { Write-Host $_ }
+          }
+          if (-not (Test-Path $ex)) {
+            Write-Error 'FALLO compilacion GQ_Position_Sizer_Test.mq5'
+            exit 1
+          }
+          Write-Host "OK: $ex ($((Get-Item $ex).Length) bytes)"
 
       - name: Subir binarios (.ex5)
         if: always()
@@ -174,6 +197,27 @@ jobs:
           }
           if ($failed) { exit 1 }
 
+      - name: Compilar test determinista GQ_Position_Sizer_Test.mq4
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $me = $env:METAEDITOR4
+          $src = Join-Path (Get-Location) 'mql\tests\GQ_Position_Sizer_Test.mq4'
+          $ex  = [System.IO.Path]::ChangeExtension($src, 'ex4')
+          $log = "$src.log"
+          if (Test-Path $ex)  { Remove-Item $ex  -Force }
+          if (Test-Path $log) { Remove-Item $log -Force }
+          Start-Process -FilePath $me -ArgumentList "/compile:`"$src`"", "/log:`"$log`"" -Wait
+          if (Test-Path $log) {
+            Get-Content -Path $log -Encoding Unicode | ForEach-Object { Write-Host $_ }
+          }
+          if (-not (Test-Path $ex)) {
+            Write-Error 'FALLO compilacion GQ_Position_Sizer_Test.mq4'
+            exit 1
+          }
+          Write-Host "OK: $ex ($((Get-Item $ex).Length) bytes)"
+
       - name: Subir binarios (.ex4)
         if: always()
         uses: actions/upload-artifact@v4
@@ -212,6 +256,7 @@ jobs:
           # (SDK propietario no disponible en CI). Este job valida sintaxis y
           # tipos de nuestros cBots contra esa superficie.
           cp "$GITHUB_WORKSPACE/ctrader/"*.cs .
+          cp "$GITHUB_WORKSPACE/ctrader/GQPositionSizer/GQPositionSizerCore.cs" .
           if dotnet build --nologo -v q 2>/tmp/ctbuild.log; then
             echo "cTrader: sintaxis OK (gate estático con stubs)"
           else
@@ -219,6 +264,246 @@ jobs:
             grep -E "error CS" /tmp/ctbuild.log | head -20 || tail -30 /tmp/ctbuild.log
             exit 1
           fi
+
+  ctrader-position-sizer-sdk:
+    name: cTrader Position Sizer (Real .NET 8 Tests + cTrader.Automate .algo Build)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup .NET 6 & 8
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            6.0.x
+            8.0.x
+
+      - name: Run shared fixture tests against GQPositionSizerCore (blocking)
+        shell: bash
+        run: |
+          set -euo pipefail
+          dotnet run --project ctrader/tests/dotnet/PositionSizerTests.csproj -- fixtures/position_sizer_fixtures.json
+
+      - name: Build real .algo with official cTrader.Automate NuGet SDK (blocking)
+        shell: bash
+        run: |
+          set -euo pipefail
+          dotnet build ctrader/GQPositionSizer/GQ_Position_Sizer_cBot.csproj -c Release --nologo
+          find ctrader/GQPositionSizer/bin -name '*.algo' -ls
+          test -n "$(find ctrader/GQPositionSizer/bin -name '*.algo' | head -n 1)"
+
+      - name: Upload compiled .algo artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ctrader-position-sizer-algo
+          path: "ctrader/GQPositionSizer/bin/**/*.algo"
+          if-no-files-found: error
+          retention-days: 14
+
+  mt5-position-sizer-runtime:
+    name: "MT5 Position Sizer Runtime Test (demo-secrets gated — SKIP != PASS)"
+    runs-on: windows-latest
+    timeout-minutes: 20
+    needs: compile-mql5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: C:\Program Files\MetaTrader 5
+          key: mt5-platform-v1
+      - uses: actions/download-artifact@v4
+        with:
+          name: mql-mq5-binaries
+          path: /tmp/mq5
+      - name: Instalar MT5 y ejecutar GQ_Position_Sizer_Test.ex5 (blocking when demo secrets exist)
+        shell: pwsh
+        timeout-minutes: 12
+        env:
+          MT5_DEMO_LOGIN: ${{ secrets.MT5_DEMO_LOGIN }}
+          MT5_DEMO_PASSWORD: ${{ secrets.MT5_DEMO_PASSWORD }}
+          MT5_DEMO_SERVER: ${{ secrets.MT5_DEMO_SERVER }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ([string]::IsNullOrWhiteSpace($env:MT5_DEMO_LOGIN) -or [string]::IsNullOrWhiteSpace($env:MT5_DEMO_PASSWORD) -or [string]::IsNullOrWhiteSpace($env:MT5_DEMO_SERVER)) {
+            $msg = 'MT5 runtime test SKIPPED (NOT TESTED / NOT PASS): MetaTrader 5 x64 build 6416 exits with -1000012353 (tester not started because the account is not specified) without MT5_DEMO_LOGIN/PASSWORD/SERVER secrets.'
+            Write-Host "::warning::$msg"
+            "### MT5 Position Sizer Runtime Test`n- **Status:** SKIPPED (NOT TESTED — do NOT treat green job as runtime PASS)`n- **Reason:** Demo secrets (\`MT5_DEMO_LOGIN\`, \`MT5_DEMO_PASSWORD\`, \`MT5_DEMO_SERVER\`) are not configured.`n- **Release rule:** Final package replacement requires real demo runtime proof." | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+            exit 0
+          }
+          $me = Get-ChildItem 'C:\Program Files','C:\Program Files (x86)' -Recurse -Filter 'metaeditor64.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $me) {
+            $setup = Join-Path $env:RUNNER_TEMP 'mt5setup.exe'
+            Invoke-WebRequest -Uri 'https://download.mql5.com/cdn/web/metaquotes.software.corp/mt5/mt5setup.exe' -OutFile $setup -UseBasicParsing
+            Start-Process -FilePath $setup -ArgumentList '/auto' -Wait
+            foreach ($i in 1..40) {
+              $me = Get-ChildItem 'C:\Program Files','C:\Program Files (x86)' -Recurse -Filter 'metaeditor64.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+              if ($me) { break }
+              Start-Sleep -Seconds 5
+            }
+          }
+          if (-not $me) { Write-Error 'metaeditor64.exe no encontrado'; exit 1 }
+          $mtDir = Split-Path $me.FullName
+          $term = Join-Path $mtDir 'terminal64.exe'
+          $expDir = Join-Path $mtDir 'MQL5\Experts'
+          New-Item -ItemType Directory -Force -Path $expDir | Out-Null
+          $testEx5 = Get-ChildItem '/tmp/mq5' -Recurse -Filter 'GQ_Position_Sizer_Test.ex5' | Select-Object -First 1
+          if (-not $testEx5) { Write-Error 'GQ_Position_Sizer_Test.ex5 missing from artifact'; exit 1 }
+          Copy-Item $testEx5.FullName (Join-Path $expDir 'GQ_Position_Sizer_Test.ex5') -Force
+
+          # Clear any stale result files before executing
+          $commonFiles = Join-Path $env:APPDATA 'MetaQuotes\Terminal\Common\Files\gq_position_sizer_test_result.txt'
+          if (Test-Path $commonFiles) { Remove-Item $commonFiles -Force }
+          Get-ChildItem $mtDir -Recurse -Filter 'gq_position_sizer_test_result.txt' -ErrorAction SilentlyContinue | Remove-Item -Force
+
+          $testerDir = Join-Path $mtDir 'MQL5\Profiles\Tester'
+          New-Item -ItemType Directory -Force -Path $testerDir | Out-Null
+          $ini = @(
+            '[Common]'
+            ('Login=' + $env:MT5_DEMO_LOGIN)
+            ('Password=' + $env:MT5_DEMO_PASSWORD)
+            ('Server=' + $env:MT5_DEMO_SERVER)
+            '[Tester]'
+            'Expert=GQ_Position_Sizer_Test.ex5'
+            'Symbol=EURUSD'
+            'Period=D1'
+            'Model=2'
+            'Optimization=0'
+            'FromDate=2025.01.02'
+            'ToDate=2025.01.10'
+            'ForwardMode=0'
+            'Deposit=10000'
+            'Currency=USD'
+            'Leverage=1:100'
+            'ExecutionMode=0'
+            'Visual=0'
+            'ReplaceReport=1'
+            'ShutdownTerminal=1'
+            'UseLocal=1'
+            'UseRemote=0'
+            'UseCloud=0'
+          ) -join "`n"
+          $iniPath = Join-Path $testerDir 'psizer_test.ini'
+          Set-Content -Path $iniPath -Value $ini -Encoding Ascii
+
+          $p = Start-Process -FilePath $term -ArgumentList @('/portable', ('/config:' + $iniPath)) -PassThru
+          $waited = 0
+          while (-not $p.HasExited -and $waited -lt 150) {
+            Start-Sleep -Seconds 5
+            $waited += 5
+          }
+          if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
+
+          $resultFile = $null
+          if (Test-Path $commonFiles) { $resultFile = Get-Item $commonFiles }
+          if (-not $resultFile) {
+            $resultFile = Get-ChildItem $mtDir -Recurse -Filter 'gq_position_sizer_test_result.txt' -ErrorAction SilentlyContinue | Select-Object -First 1
+          }
+          if (-not $resultFile) {
+            Write-Host '=== Searching MT5 logs for diagnostic ==='
+            Get-ChildItem $mtDir -Recurse -Filter '*.log' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 4 | ForEach-Object {
+              Write-Host "--- $($_.FullName) ---"
+              Get-Content $_.FullName -Tail 40 -ErrorAction SilentlyContinue | ForEach-Object { Write-Host $_ }
+            }
+            Write-Error 'MT5 RUNTIME TEST FAIL: gq_position_sizer_test_result.txt not produced'
+            exit 1
+          }
+          $body = Get-Content $resultFile.FullName -Raw
+          Write-Host "=== MT5 RESULT ($($resultFile.FullName)) ==="
+          Write-Host $body
+          Copy-Item $resultFile.FullName (Join-Path $env:RUNNER_TEMP 'gq_position_sizer_test_result.txt') -Force
+          if ($body -notmatch '^ALL_PASS' -or $body -match 'FAIL') {
+            Write-Error 'MT5 RUNTIME TEST FAIL: did not receive clean ALL_PASS'
+            exit 1
+          }
+          "### MT5 Position Sizer Runtime Test`n- **Status:** ALL_PASS (real MetaTrader 5 terminal64.exe executed \`GQ_Position_Sizer_Test.ex5\`)" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          Write-Host 'MT5 RUNTIME TEST: ALL_PASS VERIFIED'
+
+      - name: Upload MT5 runtime test result
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mt5-position-sizer-test-result
+          path: '${{ runner.temp }}/gq_position_sizer_test_result.txt'
+          if-no-files-found: ignore
+          retention-days: 14
+
+  package-position-sizer:
+    name: Package Position Sizer release candidate + SHA256SUMS
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs: [compile-mql5, compile-mql4, ctrader-position-sizer-sdk]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: mql-mq5-binaries
+          path: /tmp/artifacts/mq5
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: mql-mq4-binaries
+          path: /tmp/artifacts/mq4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: ctrader-position-sizer-algo
+          path: /tmp/artifacts/ctrader
+
+      - name: Build ZIPs, validate contents, checksums, and install guide
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist_rc/mt5 dist_rc/all
+          EX5="$(find /tmp/artifacts/mq5 -name 'GQ_Position_Sizer.ex5' | head -n 1)"
+          EX4="$(find /tmp/artifacts/mq4 -name 'GQ_Position_Sizer.ex4' | head -n 1)"
+          ALGO="$(find /tmp/artifacts/ctrader -name '*.algo' | head -n 1)"
+          GUIDE="mql/INSTALL_POSITION_SIZER.md"
+
+          # Fail explicitly if any required binary, source, or install guide is missing or empty
+          for f in "$EX5" "$EX4" "$ALGO" "$GUIDE" mql/GQ_Position_Sizer.mq4 mql/GQ_Position_Sizer.mq5 mql/GQ_Position_Sizer_Core.mqh; do
+            test -n "$f" && test -s "$f" || { echo "MISSING REQUIRED FILE: $f"; exit 1; }
+          done
+
+          cp mql/GQ_Position_Sizer.mq5 mql/GQ_Position_Sizer_Core.mqh "$GUIDE" "$EX5" dist_rc/mt5/
+          cp mql/GQ_Position_Sizer.mq4 mql/GQ_Position_Sizer.mq5 mql/GQ_Position_Sizer_Core.mqh "$GUIDE" "$EX4" "$EX5" dist_rc/all/
+          cp "$ALGO" dist_rc/GQ_Position_Sizer_cBot.algo
+          cp "$GUIDE" dist_rc/INSTALL_POSITION_SIZER.md
+
+          (cd dist_rc/mt5 && zip -q -r ../mt5-position-sizer-v1.10.zip .)
+          (cd dist_rc/all && zip -q -r ../GQ_Position_Sizer-v1.10.zip .)
+
+          # Verify ZIP integrity & required entries
+          unzip -t dist_rc/mt5-position-sizer-v1.10.zip >/dev/null
+          unzip -t dist_rc/GQ_Position_Sizer-v1.10.zip >/dev/null
+          for req in GQ_Position_Sizer.mq5 GQ_Position_Sizer.ex5 GQ_Position_Sizer_Core.mqh INSTALL_POSITION_SIZER.md; do
+            unzip -l dist_rc/mt5-position-sizer-v1.10.zip | grep -q "$req" || { echo "MT5 zip missing $req"; exit 1; }
+          done
+          for req in GQ_Position_Sizer.mq4 GQ_Position_Sizer.ex4 GQ_Position_Sizer.mq5 GQ_Position_Sizer.ex5 GQ_Position_Sizer_Core.mqh INSTALL_POSITION_SIZER.md; do
+            unzip -l dist_rc/GQ_Position_Sizer-v1.10.zip | grep -q "$req" || { echo "All zip missing $req"; exit 1; }
+          done
+
+          {
+            echo "commit=${GITHUB_SHA}"
+            echo "version=1.10"
+            (cd dist_rc && sha256sum *.zip *.algo INSTALL_POSITION_SIZER.md)
+          } > dist_rc/SHA256SUMS.txt
+          cat dist_rc/SHA256SUMS.txt
+          # Verify generated checksums strictly
+          (cd dist_rc && grep -E '^[0-9a-f]{64}  ' SHA256SUMS.txt | sha256sum -c -)
+
+      - name: Upload Position Sizer release candidate
+        uses: actions/upload-artifact@v4
+        with:
+          name: position-sizer-release-candidate
+          path: |
+            dist_rc/*.zip
+            dist_rc/*.algo
+            dist_rc/INSTALL_POSITION_SIZER.md
+            dist_rc/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 30
 
   smoke-tester:
     name: Smoke test parity EAs

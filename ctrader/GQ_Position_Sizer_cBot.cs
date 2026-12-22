@@ -9,6 +9,7 @@ using System;
 using cAlgo.API;
 using cAlgo.API.Indicators;
 using cAlgo.API.Internals;
+using GuetaQuant.PositionSizer;
 
 namespace cAlgo.Robots
 {
@@ -31,7 +32,8 @@ namespace cAlgo.Robots
         public bool ShowPanel { get; set; }
 
         private TrueRange _tr;
-        private int _lastBarIndex = -1;
+        private int _lastAtrBarIndex = -1;
+        private double _cachedAtr = 0.0;
         private TextBlock _panelText;
 
         protected override void OnStart()
@@ -43,52 +45,108 @@ namespace cAlgo.Robots
 
         protected override void OnTick()
         {
-            if (Bars.Count < AtrPeriod + 1) return;
-            if (Bars.Count == _lastBarIndex) return;
-            _lastBarIndex = Bars.Count;
+            if (Bars.Count < AtrPeriod + 2)
+            {
+                ClearPanel($"Insufficient bars ({Bars.Count} < {AtrPeriod + 2})");
+                return;
+            }
 
+            // Do NOT return early on same bar: account balance, tick specs, or input validity
+            // may change intrabar. Only ATR (computed from closed bars) is cached per bar.
             double stopDistance = GetStopDistance();
-            if (stopDistance <= 0) return;
+            if (!IsPositiveFinite(stopDistance))
+            {
+                ClearPanel("Invalid stop distance / ATR");
+                return;
+            }
 
             double balance = Account.Balance;
-            double riskMoney = balance * (RiskPercent / 100.0);
+            if (!IsPositiveFinite(balance) || !IsPositiveFinite(RiskPercent) || RiskPercent > 100.0)
+            {
+                ClearPanel("Invalid balance or risk %");
+                return;
+            }
 
             double tickSize = Symbol.TickSize;
             double tickValue = Symbol.TickValue;
+            string acctCurrency = (Account.Asset != null && !string.IsNullOrEmpty(Account.Asset.Name))
+                ? Account.Asset.Name
+                : "ACCOUNT";
 
-            if (tickSize <= 0 || tickValue <= 0) return;
+            if (!IsPositiveFinite(tickSize) || !IsPositiveFinite(tickValue))
+            {
+                ClearPanel("Invalid symbol tick specification");
+                return;
+            }
 
             double stopTicks = stopDistance / tickSize;
-            double calculatedLots = stopTicks > 0
-                ? riskMoney / (stopTicks * tickValue)
-                : 0;
+            if (!IsPositiveFinite(stopTicks))
+            {
+                ClearPanel("Invalid stop distance in ticks");
+                return;
+            }
 
-            double minLot = Symbol.VolumeInUnitsMin;
-            double maxLot = Symbol.VolumeInUnitsMax;
-            double lotStep = Symbol.VolumeInUnitsStep;
+            // Symbol.TickValue is in account currency per 1 unit of volume.
+            double unitsPerLot = IsPositiveFinite(Symbol.LotSize) ? Symbol.LotSize : 100000.0;
+            var res = GQPositionSizerCore.Calculate(
+                balance,
+                RiskPercent,
+                stopTicks,
+                tickValue,
+                Symbol.VolumeInUnitsMin,
+                Symbol.VolumeInUnitsMax,
+                Symbol.VolumeInUnitsStep,
+                unitsPerLot,
+                acctCurrency);
+            if (!res.Valid)
+            {
+                ClearPanel("Sizing inputs invalid or volume bounds inconsistent");
+                return;
+            }
 
-            calculatedLots = Math.Floor(calculatedLots / lotStep) * lotStep;
-            calculatedLots = Math.Max(calculatedLots, minLot);
-            calculatedLots = Math.Min(calculatedLots, maxLot);
-
-            UpdatePanel(balance, riskMoney, stopDistance, calculatedLots);
+            UpdatePanel(balance, res, stopDistance, Symbol.VolumeInUnitsMin);
         }
+
+        private static bool IsPositiveFinite(double v) => !double.IsNaN(v) && !double.IsInfinity(v) && v > 0.0;
 
         private double GetStopDistance()
         {
             if (FixedStopPoints > 0)
-                return FixedStopPoints * Symbol.PointSize;
+                return FixedStopPoints * Symbol.TickSize;
 
             double atr = CalculateAtr();
-            return atr > 0 ? atr * AtrMultiplier : 0;
+            return IsPositiveFinite(atr) ? atr * AtrMultiplier : 0;
         }
 
         private double CalculateAtr()
         {
-            double sum = 0;
+            if (_tr == null || _tr.Result == null || AtrPeriod <= 0) return 0;
+            // Read the LAST completed AtrPeriod bars from the end of the series (never index from 0).
+            if (_tr.Result.Count < AtrPeriod + 2) return 0;
+            if (_lastAtrBarIndex == Bars.Count && IsPositiveFinite(_cachedAtr))
+                return _cachedAtr;
+            double[] recent = new double[AtrPeriod];
             for (int i = 0; i < AtrPeriod; i++)
-                sum += _tr.Result[i];
-            return sum / AtrPeriod;
+            {
+                // Last(1) = last closed bar, ..., Last(AtrPeriod) = oldest bar in the window
+                recent[i] = _tr.Result.Last(i + 1);
+            }
+            _cachedAtr = GQPositionSizerCore.CalculateSmaFromRecent(recent, AtrPeriod);
+            _lastAtrBarIndex = Bars.Count;
+            return _cachedAtr;
+        }
+
+        private void ClearPanel(string reason)
+        {
+            if (!ShowPanel || _panelText == null) return;
+            _panelText.Text =
+                "GUETA QUANT - POSITION SIZER\n" +
+                "━━━━━━━━━━━━━━━━━━━━━━\n" +
+                $"Symbol: {Symbol.Name}\n" +
+                "LOT SIZE: -- (no valid sizing)\n" +
+                $"Reason: {reason}\n" +
+                "━━━━━━━━━━━━━━━━━━━━━━\n" +
+                "Calc & display only. No orders placed.";
         }
 
         private void CreatePanel()
@@ -106,21 +164,30 @@ namespace cAlgo.Robots
             Chart.AddControl(_panelText);
         }
 
-        private void UpdatePanel(double balance, double riskMoney, double stopDist, double lots)
+        private void UpdatePanel(double balance, SizeResult res, double stopDist, double minUnits)
         {
             if (!ShowPanel || _panelText == null) return;
+            double recommendedLots = Symbol.VolumeInUnitsToQuantity(res.RecommendedUnits);
+            double minLots = Symbol.VolumeInUnitsToQuantity(minUnits);
+            string sizeBlock = res.BelowMin
+                ? $"LOT SIZE: 0.00 lots / 0 units (NO OPERABLE)\n" +
+                  $"Comparison only: min {minLots:F2} lots ({minUnits:N0} units)\n" +
+                  $"Min risk: {res.MinUnitsRisk:F2} {res.AccountCurrency} (+{res.ExcessRisk:F2} {res.AccountCurrency} over budget)\n"
+                : $"LOT SIZE: {recommendedLots:F2} lots\n" +
+                  $"Units: {res.RecommendedUnits:N0}\n" +
+                  $"Effective Risk: {res.EffectiveRisk:F2} {res.AccountCurrency}\n";
+
             _panelText.Text =
                 "GUETA QUANT - POSITION SIZER\n" +
                 "━━━━━━━━━━━━━━━━━━━━━━\n" +
                 $"Symbol: {Symbol.Name}\n" +
-                $"Balance: {balance:F2} USD\n" +
-                $"Risk ({RiskPercent:F1}%): {riskMoney:F2} USD\n" +
-                $"Stop Dist: {stopDist / Symbol.PointSize:F1} pts\n" +
+                $"Balance: {balance:F2} {res.AccountCurrency}\n" +
+                $"Risk ({RiskPercent:F1}%): {res.RiskMoney:F2} {res.AccountCurrency}\n" +
+                $"Stop Dist: {stopDist / Symbol.TickSize:F1} pts\n" +
                 "━━━━━━━━━━━━━━━━━━━━━━\n" +
-                $"LOT SIZE: {lots:F2}\n" +
-                $"Units: {lots * Symbol.VolumeInUnitsStep}\n" +
+                sizeBlock +
                 "━━━━━━━━━━━━━━━━━━━━━━\n" +
-                "Demo use only. Educational.";
+                "Calc & display only. No orders placed.";
         }
 
         protected override void OnStop()
