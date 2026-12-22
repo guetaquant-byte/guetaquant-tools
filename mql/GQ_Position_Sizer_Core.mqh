@@ -43,11 +43,16 @@ GQSizeResult GQCalculatePositionSize(
    res.minLotRisk = 0.0;
    res.excessRisk = 0.0;
 
-   if(balance <= 0.0 || riskPercent <= 0.0 || stopTicks <= 0.0 || tickValue <= 0.0)
+   if(!MathIsValidNumber(balance) || !MathIsValidNumber(riskPercent) || !MathIsValidNumber(stopTicks) ||
+      !MathIsValidNumber(tickValue) || !MathIsValidNumber(minLot) || !MathIsValidNumber(maxLot) ||
+      !MathIsValidNumber(lotStep))
+      return res;
+
+   if(balance <= 0.0 || riskPercent <= 0.0 || riskPercent > 100.0 || stopTicks <= 0.0 ||
+      tickValue <= 0.0 || minLot <= 0.0 || maxLot < minLot)
       return res;
 
    if(lotStep <= 0.0) lotStep = 0.01;
-   if(maxLot < minLot) return res;
 
    res.riskMoney = balance * (riskPercent / 100.0);
    double riskPerLot = stopTicks * tickValue;

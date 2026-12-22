@@ -27,6 +27,26 @@ namespace GuetaQuant.PositionSizer
 
     public static class GQPositionSizerCore
     {
+        private static bool IsFinite(double v) => !double.IsNaN(v) && !double.IsInfinity(v);
+
+        /// <summary>
+        /// Computes simple ATR average over the latest completed bar values.
+        /// Caller passes the newest `period` closed TrueRange values.
+        /// </summary>
+        public static double CalculateSmaFromRecent(double[] recentValues, int period)
+        {
+            if (recentValues == null || period <= 0 || recentValues.Length < period)
+                return 0.0;
+            double sum = 0.0;
+            for (int i = 0; i < period; i++)
+            {
+                double v = recentValues[i];
+                if (!IsFinite(v) || v < 0.0) return 0.0;
+                sum += v;
+            }
+            return sum / period;
+        }
+
         /// <summary>
         /// Calculates position size in units without ever clamping UP to minUnits.
         /// </summary>
@@ -44,17 +64,23 @@ namespace GuetaQuant.PositionSizer
             var curr = string.IsNullOrWhiteSpace(accountCurrency) ? "ACCOUNT" : accountCurrency.Trim();
             var res = new SizeResult { AccountCurrency = curr };
 
-            if (balance <= 0 || riskPercent <= 0 || stopTicks <= 0 || tickValuePerUnit <= 0 || unitsPerLot <= 0)
+            if (!IsFinite(balance) || !IsFinite(riskPercent) || !IsFinite(stopTicks) ||
+                !IsFinite(tickValuePerUnit) || !IsFinite(minUnits) || !IsFinite(maxUnits) ||
+                !IsFinite(unitStep) || !IsFinite(unitsPerLot))
+                return res;
+            if (balance <= 0 || riskPercent <= 0 || riskPercent > 100.0 ||
+                stopTicks <= 0 || tickValuePerUnit <= 0 || unitsPerLot <= 0 ||
+                minUnits <= 0 || maxUnits < minUnits)
                 return res;
             if (unitStep <= 0) unitStep = 1;
-            if (maxUnits < minUnits) return res;
 
             res.RiskMoney = balance * (riskPercent / 100.0);
             double riskPerUnit = stopTicks * tickValuePerUnit;
-            if (riskPerUnit <= 0) return res;
+            if (!IsFinite(res.RiskMoney) || !IsFinite(riskPerUnit) || riskPerUnit <= 0) return res;
 
             res.Valid = true;
             res.RawUnits = res.RiskMoney / riskPerUnit;
+            if (!IsFinite(res.RawUnits)) { res.Valid = false; return res; }
             double flooredUnits = Math.Floor((res.RawUnits / unitStep) + 1e-9) * unitStep;
             res.MinUnitsRisk = minUnits * riskPerUnit;
             res.ExcessRisk = res.MinUnitsRisk - res.RiskMoney;

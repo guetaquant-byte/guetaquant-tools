@@ -44,15 +44,27 @@ namespace cAlgo.Robots
 
         protected override void OnTick()
         {
-            if (Bars.Count < AtrPeriod + 1) return;
+            if (Bars.Count < AtrPeriod + 2)
+            {
+                ClearPanel($"Insufficient bars ({Bars.Count} < {AtrPeriod + 2})");
+                return;
+            }
             if (Bars.Count == _lastBarIndex) return;
             _lastBarIndex = Bars.Count;
 
             double stopDistance = GetStopDistance();
-            if (stopDistance <= 0) return;
+            if (!IsPositiveFinite(stopDistance))
+            {
+                ClearPanel("Invalid stop distance / ATR");
+                return;
+            }
 
             double balance = Account.Balance;
-            double riskMoney = balance * (RiskPercent / 100.0);
+            if (!IsPositiveFinite(balance) || !IsPositiveFinite(RiskPercent) || RiskPercent > 100.0)
+            {
+                ClearPanel("Invalid balance or risk %");
+                return;
+            }
 
             double tickSize = Symbol.TickSize;
             double tickValue = Symbol.TickValue;
@@ -60,13 +72,21 @@ namespace cAlgo.Robots
                 ? Account.Asset.Name
                 : "ACCOUNT";
 
-            if (tickSize <= 0 || tickValue <= 0) return;
+            if (!IsPositiveFinite(tickSize) || !IsPositiveFinite(tickValue))
+            {
+                ClearPanel("Invalid symbol tick specification");
+                return;
+            }
 
             double stopTicks = stopDistance / tickSize;
-            if (stopTicks <= 0) return;
+            if (!IsPositiveFinite(stopTicks))
+            {
+                ClearPanel("Invalid stop distance in ticks");
+                return;
+            }
 
             // Symbol.TickValue is in account currency per 1 unit of volume.
-            double unitsPerLot = Symbol.LotSize > 0 ? Symbol.LotSize : 100000.0;
+            double unitsPerLot = IsPositiveFinite(Symbol.LotSize) ? Symbol.LotSize : 100000.0;
             var res = GQPositionSizerCore.Calculate(
                 balance,
                 RiskPercent,
@@ -77,10 +97,16 @@ namespace cAlgo.Robots
                 Symbol.VolumeInUnitsStep,
                 unitsPerLot,
                 acctCurrency);
-            if (!res.Valid) return;
+            if (!res.Valid)
+            {
+                ClearPanel("Sizing inputs invalid or volume bounds inconsistent");
+                return;
+            }
 
             UpdatePanel(balance, res, stopDistance, Symbol.VolumeInUnitsMin);
         }
+
+        private static bool IsPositiveFinite(double v) => !double.IsNaN(v) && !double.IsInfinity(v) && v > 0.0;
 
         private double GetStopDistance()
         {
@@ -88,15 +114,34 @@ namespace cAlgo.Robots
                 return FixedStopPoints * Symbol.TickSize;
 
             double atr = CalculateAtr();
-            return atr > 0 ? atr * AtrMultiplier : 0;
+            return IsPositiveFinite(atr) ? atr * AtrMultiplier : 0;
         }
 
         private double CalculateAtr()
         {
-            double sum = 0;
+            if (_tr == null || _tr.Result == null || AtrPeriod <= 0) return 0;
+            // Read the LAST completed AtrPeriod bars from the end of the series (never index from 0).
+            if (_tr.Result.Count < AtrPeriod + 2) return 0;
+            double[] recent = new double[AtrPeriod];
             for (int i = 0; i < AtrPeriod; i++)
-                sum += _tr.Result[i];
-            return sum / AtrPeriod;
+            {
+                // Last(1) = last closed bar, ..., Last(AtrPeriod) = oldest bar in the window
+                recent[i] = _tr.Result.Last(i + 1);
+            }
+            return GQPositionSizerCore.CalculateSmaFromRecent(recent, AtrPeriod);
+        }
+
+        private void ClearPanel(string reason)
+        {
+            if (!ShowPanel || _panelText == null) return;
+            _panelText.Text =
+                "GUETA QUANT - POSITION SIZER\n" +
+                "━━━━━━━━━━━━━━━━━━━━━━\n" +
+                $"Symbol: {Symbol.Name}\n" +
+                "LOT SIZE: -- (no valid sizing)\n" +
+                $"Reason: {reason}\n" +
+                "━━━━━━━━━━━━━━━━━━━━━━\n" +
+                "Calc & display only. No orders placed.";
         }
 
         private void CreatePanel()
