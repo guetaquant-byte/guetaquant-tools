@@ -52,6 +52,7 @@ namespace cAlgo.API
         public string Name { get; set; }
         public double NormalizeVolumeInUnits(double v) => v;
         public double NormalizeVolume(double v) => v;
+        public double VolumeInUnitsToQuantity(double volumeInUnits) => LotSize > 0 ? volumeInUnits / LotSize : volumeInUnits;
     }
 
     public class Symbols
@@ -180,11 +181,17 @@ namespace cAlgo.API
         public string Version { get; set; }
     }
 
+    public class Asset
+    {
+        public string Name { get; set; }
+    }
+
     public class Account
     {
         public double Equity { get; set; }
         public double Balance { get; set; }
         public string Currency { get; set; }
+        public Asset Asset { get; set; }
     }
 
     public class MarketData
