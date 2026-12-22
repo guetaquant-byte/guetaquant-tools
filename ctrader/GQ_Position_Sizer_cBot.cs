@@ -55,23 +55,32 @@ namespace cAlgo.Robots
 
             double tickSize = Symbol.TickSize;
             double tickValue = Symbol.TickValue;
+            string acctCurrency = (Account.Asset != null && !string.IsNullOrEmpty(Account.Asset.Name))
+                ? Account.Asset.Name
+                : "ACCOUNT";
 
             if (tickSize <= 0 || tickValue <= 0) return;
 
             double stopTicks = stopDistance / tickSize;
-            double calculatedLots = stopTicks > 0
-                ? riskMoney / (stopTicks * tickValue)
-                : 0;
+            if (stopTicks <= 0) return;
 
-            double minLot = Symbol.VolumeInUnitsMin;
-            double maxLot = Symbol.VolumeInUnitsMax;
-            double lotStep = Symbol.VolumeInUnitsStep;
+            // Symbol.TickValue is in account currency per 1 unit of volume.
+            double riskPerUnit = stopTicks * tickValue;
+            double rawUnits = riskPerUnit > 0 ? riskMoney / riskPerUnit : 0;
 
-            calculatedLots = Math.Floor(calculatedLots / lotStep) * lotStep;
-            calculatedLots = Math.Max(calculatedLots, minLot);
-            calculatedLots = Math.Min(calculatedLots, maxLot);
+            double minUnits = Symbol.VolumeInUnitsMin;
+            double maxUnits = Symbol.VolumeInUnitsMax;
+            double unitStep = Symbol.VolumeInUnitsStep;
+            if (unitStep <= 0) unitStep = 1;
 
-            UpdatePanel(balance, riskMoney, stopDistance, calculatedLots);
+            double flooredUnits = Math.Floor((rawUnits / unitStep) + 1e-9) * unitStep;
+            bool belowMin = flooredUnits < minUnits;
+            double recommendedUnits = belowMin ? 0 : Math.Min(flooredUnits, maxUnits);
+            double minUnitsRisk = minUnits * riskPerUnit;
+            double excessRisk = minUnitsRisk - riskMoney;
+            double effectiveRisk = recommendedUnits * riskPerUnit;
+
+            UpdatePanel(balance, riskMoney, acctCurrency, stopDistance, recommendedUnits, effectiveRisk, belowMin, minUnits, minUnitsRisk, excessRisk);
         }
 
         private double GetStopDistance()
@@ -106,19 +115,38 @@ namespace cAlgo.Robots
             Chart.AddControl(_panelText);
         }
 
-        private void UpdatePanel(double balance, double riskMoney, double stopDist, double lots)
+        private void UpdatePanel(
+            double balance,
+            double riskMoney,
+            string acctCurrency,
+            double stopDist,
+            double recommendedUnits,
+            double effectiveRisk,
+            bool belowMin,
+            double minUnits,
+            double minUnitsRisk,
+            double excessRisk)
         {
             if (!ShowPanel || _panelText == null) return;
+            double recommendedLots = Symbol.VolumeInUnitsToQuantity(recommendedUnits);
+            double minLots = Symbol.VolumeInUnitsToQuantity(minUnits);
+            string sizeBlock = belowMin
+                ? $"LOT SIZE: 0.00 lots / 0 units (NO OPERABLE)\n" +
+                  $"Comparison only: min {minLots:F2} lots ({minUnits:N0} units)\n" +
+                  $"Min risk: {minUnitsRisk:F2} {acctCurrency} (+{excessRisk:F2} {acctCurrency} over budget)\n"
+                : $"LOT SIZE: {recommendedLots:F2} lots\n" +
+                  $"Units: {recommendedUnits:N0}\n" +
+                  $"Effective Risk: {effectiveRisk:F2} {acctCurrency}\n";
+
             _panelText.Text =
                 "GUETA QUANT - POSITION SIZER\n" +
                 "━━━━━━━━━━━━━━━━━━━━━━\n" +
                 $"Symbol: {Symbol.Name}\n" +
-                $"Balance: {balance:F2} USD\n" +
-                $"Risk ({RiskPercent:F1}%): {riskMoney:F2} USD\n" +
+                $"Balance: {balance:F2} {acctCurrency}\n" +
+                $"Risk ({RiskPercent:F1}%): {riskMoney:F2} {acctCurrency}\n" +
                 $"Stop Dist: {stopDist / Symbol.PointSize:F1} pts\n" +
                 "━━━━━━━━━━━━━━━━━━━━━━\n" +
-                $"LOT SIZE: {lots:F2}\n" +
-                $"Units: {lots * Symbol.VolumeInUnitsStep}\n" +
+                sizeBlock +
                 "━━━━━━━━━━━━━━━━━━━━━━\n" +
                 "Demo use only. Educational.";
         }
