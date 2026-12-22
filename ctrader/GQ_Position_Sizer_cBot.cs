@@ -85,7 +85,7 @@ namespace cAlgo.Robots
         private double GetStopDistance()
         {
             if (FixedStopPoints > 0)
-                return FixedStopPoints * Symbol.PointSize;
+                return FixedStopPoints * Symbol.TickSize;
 
             double atr = CalculateAtr();
             return atr > 0 ? atr * AtrMultiplier : 0;
@@ -133,7 +133,7 @@ namespace cAlgo.Robots
                 $"Symbol: {Symbol.Name}\n" +
                 $"Balance: {balance:F2} {res.AccountCurrency}\n" +
                 $"Risk ({RiskPercent:F1}%): {res.RiskMoney:F2} {res.AccountCurrency}\n" +
-                $"Stop Dist: {stopDist / Symbol.PointSize:F1} pts\n" +
+                $"Stop Dist: {stopDist / Symbol.TickSize:F1} pts\n" +
                 "━━━━━━━━━━━━━━━━━━━━━━\n" +
                 sizeBlock +
                 "━━━━━━━━━━━━━━━━━━━━━━\n" +
