@@ -24,11 +24,13 @@ on:
     paths:
       - "mql/**"
       - "ctrader/**"
+      - "fixtures/**"
       - ".github/workflows/compile-mql.yml"
   pull_request:
     paths:
       - "mql/**"
       - "ctrader/**"
+      - "fixtures/**"
       - ".github/workflows/compile-mql.yml"
   workflow_dispatch:
 
@@ -92,6 +94,27 @@ jobs:
             }
           }
           if ($failed) { exit 1 }
+
+      - name: Compilar test determinista GQ_Position_Sizer_Test.mq5
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $me = $env:METAEDITOR64
+          $src = Join-Path (Get-Location) 'mql\tests\GQ_Position_Sizer_Test.mq5'
+          $ex  = [System.IO.Path]::ChangeExtension($src, 'ex5')
+          $log = "$src.log"
+          if (Test-Path $ex)  { Remove-Item $ex  -Force }
+          if (Test-Path $log) { Remove-Item $log -Force }
+          Start-Process -FilePath $me -ArgumentList "/compile:`"$src`"", "/log:`"$log`"" -Wait
+          if (Test-Path $log) {
+            Get-Content -Path $log -Encoding Unicode | ForEach-Object { Write-Host $_ }
+          }
+          if (-not (Test-Path $ex)) {
+            Write-Error 'FALLO compilacion GQ_Position_Sizer_Test.mq5'
+            exit 1
+          }
+          Write-Host "OK: $ex ($((Get-Item $ex).Length) bytes)"
 
       - name: Subir binarios (.ex5)
         if: always()
@@ -212,6 +235,7 @@ jobs:
           # (SDK propietario no disponible en CI). Este job valida sintaxis y
           # tipos de nuestros cBots contra esa superficie.
           cp "$GITHUB_WORKSPACE/ctrader/"*.cs .
+          cp "$GITHUB_WORKSPACE/ctrader/GQPositionSizer/GQPositionSizerCore.cs" .
           if dotnet build --nologo -v q 2>/tmp/ctbuild.log; then
             echo "cTrader: sintaxis OK (gate estático con stubs)"
           else
@@ -219,6 +243,94 @@ jobs:
             grep -E "error CS" /tmp/ctbuild.log | head -20 || tail -30 /tmp/ctbuild.log
             exit 1
           fi
+
+  ctrader-position-sizer-sdk:
+    name: cTrader Position Sizer (Real .NET 8 Tests + cTrader.Automate .algo Build)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup .NET 8
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: Run shared fixture tests against GQPositionSizerCore (blocking)
+        shell: bash
+        run: |
+          set -euo pipefail
+          dotnet run --project ctrader/tests/dotnet/PositionSizerTests.csproj -- fixtures/position_sizer_fixtures.json
+
+      - name: Build real .algo with official cTrader.Automate NuGet SDK (blocking)
+        shell: bash
+        run: |
+          set -euo pipefail
+          dotnet build ctrader/GQPositionSizer/GQ_Position_Sizer_cBot.csproj -c Release --nologo
+          find ctrader/GQPositionSizer/bin -name '*.algo' -ls
+          test -n "$(find ctrader/GQPositionSizer/bin -name '*.algo' | head -n 1)"
+
+      - name: Upload compiled .algo artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ctrader-position-sizer-algo
+          path: "ctrader/GQPositionSizer/bin/**/*.algo"
+          if-no-files-found: error
+          retention-days: 14
+
+  package-position-sizer:
+    name: Package Position Sizer release candidate + SHA256SUMS
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs: [compile-mql5, compile-mql4, ctrader-position-sizer-sdk]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: mql-mq5-binaries
+          path: /tmp/artifacts/mq5
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: mql-mq4-binaries
+          path: /tmp/artifacts/mq4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: ctrader-position-sizer-algo
+          path: /tmp/artifacts/ctrader
+
+      - name: Build ZIPs and SHA256SUMS.txt
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist_rc/mt5 dist_rc/all
+          cp mql/GQ_Position_Sizer.mq5 mql/GQ_Position_Sizer_Core.mqh dist_rc/mt5/
+          find /tmp/artifacts/mq5 -name 'GQ_Position_Sizer.ex5' -exec cp {} dist_rc/mt5/ \;
+          cp mql/GQ_Position_Sizer.mq4 mql/GQ_Position_Sizer.mq5 mql/GQ_Position_Sizer_Core.mqh dist_rc/all/
+          find /tmp/artifacts/mq4 -name 'GQ_Position_Sizer.ex4' -exec cp {} dist_rc/all/ \;
+          find /tmp/artifacts/mq5 -name 'GQ_Position_Sizer.ex5' -exec cp {} dist_rc/all/ \;
+          (cd dist_rc/mt5 && zip -q -r ../mt5-position-sizer-v1.10.zip .)
+          (cd dist_rc/all && zip -q -r ../GQ_Position_Sizer-v1.10.zip .)
+          find /tmp/artifacts/ctrader -name '*.algo' -exec cp {} dist_rc/ \;
+          {
+            echo "commit=${GITHUB_SHA}"
+            echo "version=1.10"
+            (cd dist_rc && sha256sum *.zip *.algo)
+          } > dist_rc/SHA256SUMS.txt
+          cat dist_rc/SHA256SUMS.txt
+
+      - name: Upload Position Sizer release candidate
+        uses: actions/upload-artifact@v4
+        with:
+          name: position-sizer-release-candidate
+          path: |
+            dist_rc/*.zip
+            dist_rc/*.algo
+            dist_rc/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 30
 
   smoke-tester:
     name: Smoke test parity EAs

@@ -14,7 +14,9 @@ from pathlib import Path
 TOOLS_DIR = Path(__file__).resolve().parent.parent.parent
 MQ4_PATH = TOOLS_DIR / "mql" / "GQ_Position_Sizer.mq4"
 MQ5_PATH = TOOLS_DIR / "mql" / "GQ_Position_Sizer.mq5"
+MQH_PATH = TOOLS_DIR / "mql" / "GQ_Position_Sizer_Core.mqh"
 CTRADER_PATH = TOOLS_DIR / "ctrader" / "GQ_Position_Sizer_cBot.cs"
+CTRADER_CORE_PATH = TOOLS_DIR / "ctrader" / "GQPositionSizer" / "GQPositionSizerCore.cs"
 
 
 def size_lots_model(balance, risk_pct, stop_ticks, tick_value, min_lot=0.01, max_lot=100.0, lot_step=0.01):
@@ -87,13 +89,20 @@ def test_benchmark_2_eurusd_lots_and_units():
 def test_sources_never_clamp_up_to_min_lot():
     mq4 = MQ4_PATH.read_text(encoding="utf-8")
     mq5 = MQ5_PATH.read_text(encoding="utf-8")
+    mqh = MQH_PATH.read_text(encoding="utf-8")
     cs = CTRADER_PATH.read_text(encoding="utf-8")
+    cs_core = CTRADER_CORE_PATH.read_text(encoding="utf-8")
 
     assert "if(calculatedLots < minLot) calculatedLots = minLot;" not in mq4
     assert "if(calculatedLots < minLot) calculatedLots = minLot;" not in mq5
     assert "Math.Max(calculatedLots, minLot)" not in cs
-    assert "NO OPERABLE" in mq4
-    assert "NO OPERABLE" in mq5
+    assert '#include "GQ_Position_Sizer_Core.mqh"' in mq4
+    assert '#include "GQ_Position_Sizer_Core.mqh"' in mq5
+    assert "GQCalculatePositionSize(" in mq4
+    assert "GQCalculatePositionSize(" in mq5
+    assert "NO OPERABLE" in mqh
+    assert "GQPositionSizerCore.Calculate(" in cs
+    assert "res.RecommendedUnits = 0;" in cs_core
     assert "NO OPERABLE" in cs
 
 

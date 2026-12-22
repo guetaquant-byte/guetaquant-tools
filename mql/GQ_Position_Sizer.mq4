@@ -11,6 +11,8 @@
 #property description "Calculador de lotaje por volatilidad ATR sin subir al lote mínimo (MT4)"
 #property strict
 
+#include "GQ_Position_Sizer_Core.mqh"
+
 //--- input parameters
 input double   InpRiskPercent = 2.0;       // Riesgo Máximo por Operación (%)
 input int      InpATRPeriod   = 14;        // Período de Volatilidad ATR
@@ -87,53 +89,30 @@ void OnTick()
    // Convertir distancia de stop a ticks
    double stopTicks = stopDistance / tickSize;
    
-   // 4. Calcular tamaño de posición (Lotes)
-   double riskPerLot = stopTicks * tickValue;
-   double rawLots = (riskPerLot > 0.0) ? (riskMoney / riskPerLot) : 0.0;
-   
-   // 5. Ajustar a los límites de volumen permitidos por el broker en MT4
+   // 4-5. Calcular y redondear mediante el núcleo compartido (nunca sube al mínimo)
    double minLot = MarketInfo(Symbol(), MODE_MINLOT);
    double maxLot = MarketInfo(Symbol(), MODE_MAXLOT);
    double lotStep = MarketInfo(Symbol(), MODE_LOTSTEP);
-   if (lotStep <= 0.0) lotStep = 0.01;   // guardia division por cero
-   
-   // Redondear hacia abajo al paso de lote permitido
-   double flooredLots = MathFloor((rawLots / lotStep) + 1e-9) * lotStep;
-   
-   // NUNCA subir al lote mínimo: si no cabe en el presupuesto, recomendar 0.00
-   bool belowMin = (flooredLots < minLot);
-   double recommendedLots = belowMin ? 0.0 : MathMin(flooredLots, maxLot);
-   double minLotRisk = minLot * riskPerLot;
-   double excessRisk = minLotRisk - riskMoney;
-   double effectiveRisk = recommendedLots * riskPerLot;
-   
-   string lotLine;
-   string comparisonLine = "";
-   if(belowMin)
+   GQSizeResult res = GQCalculatePositionSize(balance, InpRiskPercent, stopTicks, tickValue, minLot, maxLot, lotStep);
+   if(!res.valid)
    {
-      lotLine = "LOTAJE RECOMENDADO: 0.00 (NO OPERABLE dentro del presupuesto)\n";
-      comparisonLine = "Solo comparación: mín. " + DoubleToString(minLot, 2) + " lotes = " +
-                       DoubleToString(minLotRisk, 2) + " " + acctCurrency +
-                       " (+" + DoubleToString(excessRisk, 2) + " " + acctCurrency + " sobre presupuesto)\n";
-   }
-   else
-   {
-      lotLine = "LOTAJE RECOMENDADO: " + DoubleToString(recommendedLots, 2) + " Lotes\n" +
-                "Riesgo efectivo estimado: " + DoubleToString(effectiveRisk, 2) + " " + acctCurrency + "\n";
+      Comment("GQ Sizer (MT4): Parámetros de contrato inválidos.");
+      return;
    }
    
-   // 6. Mostrar panel informativo en pantalla
-   string msg = "=========================================\n" +
-                "   GUETA QUANT - POSITION SIZER (MT4)\n" +
-                "=========================================\n" +
-                "Instrumento: " + Symbol() + "\n" +
-                "Capital de Cuenta: " + DoubleToString(balance, 2) + " " + acctCurrency + "\n" +
-                "Riesgo Máximo (" + DoubleToString(InpRiskPercent, 1) + "%): " + DoubleToString(riskMoney, 2) + " " + acctCurrency + "\n" +
-                "Distancia Stop: " + DoubleToString(stopDistance, gDigits) + " (Equiv: " + DoubleToString(stopDistance / gPoint, 1) + " pips/puntos)\n" +
-                "-----------------------------------------\n" +
-                lotLine + comparisonLine +
-                "=========================================\n" +
-                "Aviso: Fines educativos. Cuenta Demo de práctica.";
+   // 6. Mostrar panel informativo en pantalla (solo cálculo, sin ejecutar órdenes)
+   string msg = GQFormatPositionReport(
+      "GUETA QUANT - POSITION SIZER (MT4)",
+      Symbol(),
+      acctCurrency,
+      balance,
+      InpRiskPercent,
+      stopDistance,
+      gPoint,
+      gDigits,
+      minLot,
+      res
+   );
                 
    Comment(msg);
 }

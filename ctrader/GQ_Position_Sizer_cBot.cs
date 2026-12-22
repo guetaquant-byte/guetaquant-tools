@@ -9,6 +9,7 @@ using System;
 using cAlgo.API;
 using cAlgo.API.Indicators;
 using cAlgo.API.Internals;
+using GuetaQuant.PositionSizer;
 
 namespace cAlgo.Robots
 {
@@ -65,22 +66,20 @@ namespace cAlgo.Robots
             if (stopTicks <= 0) return;
 
             // Symbol.TickValue is in account currency per 1 unit of volume.
-            double riskPerUnit = stopTicks * tickValue;
-            double rawUnits = riskPerUnit > 0 ? riskMoney / riskPerUnit : 0;
+            double unitsPerLot = Symbol.LotSize > 0 ? Symbol.LotSize : 100000.0;
+            var res = GQPositionSizerCore.Calculate(
+                balance,
+                RiskPercent,
+                stopTicks,
+                tickValue,
+                Symbol.VolumeInUnitsMin,
+                Symbol.VolumeInUnitsMax,
+                Symbol.VolumeInUnitsStep,
+                unitsPerLot,
+                acctCurrency);
+            if (!res.Valid) return;
 
-            double minUnits = Symbol.VolumeInUnitsMin;
-            double maxUnits = Symbol.VolumeInUnitsMax;
-            double unitStep = Symbol.VolumeInUnitsStep;
-            if (unitStep <= 0) unitStep = 1;
-
-            double flooredUnits = Math.Floor((rawUnits / unitStep) + 1e-9) * unitStep;
-            bool belowMin = flooredUnits < minUnits;
-            double recommendedUnits = belowMin ? 0 : Math.Min(flooredUnits, maxUnits);
-            double minUnitsRisk = minUnits * riskPerUnit;
-            double excessRisk = minUnitsRisk - riskMoney;
-            double effectiveRisk = recommendedUnits * riskPerUnit;
-
-            UpdatePanel(balance, riskMoney, acctCurrency, stopDistance, recommendedUnits, effectiveRisk, belowMin, minUnits, minUnitsRisk, excessRisk);
+            UpdatePanel(balance, res, stopDistance, Symbol.VolumeInUnitsMin);
         }
 
         private double GetStopDistance()
@@ -115,40 +114,30 @@ namespace cAlgo.Robots
             Chart.AddControl(_panelText);
         }
 
-        private void UpdatePanel(
-            double balance,
-            double riskMoney,
-            string acctCurrency,
-            double stopDist,
-            double recommendedUnits,
-            double effectiveRisk,
-            bool belowMin,
-            double minUnits,
-            double minUnitsRisk,
-            double excessRisk)
+        private void UpdatePanel(double balance, SizeResult res, double stopDist, double minUnits)
         {
             if (!ShowPanel || _panelText == null) return;
-            double recommendedLots = Symbol.VolumeInUnitsToQuantity(recommendedUnits);
+            double recommendedLots = Symbol.VolumeInUnitsToQuantity(res.RecommendedUnits);
             double minLots = Symbol.VolumeInUnitsToQuantity(minUnits);
-            string sizeBlock = belowMin
+            string sizeBlock = res.BelowMin
                 ? $"LOT SIZE: 0.00 lots / 0 units (NO OPERABLE)\n" +
                   $"Comparison only: min {minLots:F2} lots ({minUnits:N0} units)\n" +
-                  $"Min risk: {minUnitsRisk:F2} {acctCurrency} (+{excessRisk:F2} {acctCurrency} over budget)\n"
+                  $"Min risk: {res.MinUnitsRisk:F2} {res.AccountCurrency} (+{res.ExcessRisk:F2} {res.AccountCurrency} over budget)\n"
                 : $"LOT SIZE: {recommendedLots:F2} lots\n" +
-                  $"Units: {recommendedUnits:N0}\n" +
-                  $"Effective Risk: {effectiveRisk:F2} {acctCurrency}\n";
+                  $"Units: {res.RecommendedUnits:N0}\n" +
+                  $"Effective Risk: {res.EffectiveRisk:F2} {res.AccountCurrency}\n";
 
             _panelText.Text =
                 "GUETA QUANT - POSITION SIZER\n" +
                 "━━━━━━━━━━━━━━━━━━━━━━\n" +
                 $"Symbol: {Symbol.Name}\n" +
-                $"Balance: {balance:F2} {acctCurrency}\n" +
-                $"Risk ({RiskPercent:F1}%): {riskMoney:F2} {acctCurrency}\n" +
+                $"Balance: {balance:F2} {res.AccountCurrency}\n" +
+                $"Risk ({RiskPercent:F1}%): {res.RiskMoney:F2} {res.AccountCurrency}\n" +
                 $"Stop Dist: {stopDist / Symbol.PointSize:F1} pts\n" +
                 "━━━━━━━━━━━━━━━━━━━━━━\n" +
                 sizeBlock +
                 "━━━━━━━━━━━━━━━━━━━━━━\n" +
-                "Demo use only. Educational.";
+                "Calc & display only. No orders placed.";
         }
 
         protected override void OnStop()
