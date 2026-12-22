@@ -350,7 +350,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path $testerDir | Out-Null
           $ini = @(
             '[Tester]'
-            'Expert=Experts\GQ_Position_Sizer_Test.ex5'
+            'Expert=GQ_Position_Sizer_Test.ex5'
             'Symbol=EURUSD'
             'Period=D1'
             'Model=2'
